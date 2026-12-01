@@ -1,7 +1,8 @@
 from typing import Tuple, List, Dict, Optional
 import numpy as np
 import time
-from entities.ant import Ant, AntState, AntCaste
+from entities.ant import Ant, AntState, AntCaste, Locus, NestGoal
+from entities.nest import Nest, forages
 from entities.pheromone import PheromoneManager, PheromoneType
 
 class Colony:
@@ -73,6 +74,13 @@ class Colony:
         
         # World bounds for ants
         self._world_bounds = (0, 0, 800, 600)  # Default bounds, should be set externally
+
+        # Underground cutaway. The surface position stays the mound.
+        self._nest = Nest.founding()
+        brood_center = self._nest.chamber("brood").center
+        self._queen_position = brood_center
+        self._brood_serial = 0
+        self._exit_serial = 0
         
     @property
     def position(self) -> Tuple[float, float]:
@@ -95,7 +103,15 @@ class Colony:
             print(f"[DEBUG] Egg laying failed: Colony at max population ({self._max_population})")
             return False
         hatch_tick = self._current_tick + self._egg_duration
-        self._eggs.append({'created_at': self._current_tick, 'hatch_tick': hatch_tick, 'caste': caste})
+        slot_u, slot_d = self._nest.brood_slot(self._brood_serial)
+        self._brood_serial += 1
+        self._eggs.append({
+            'created_at': self._current_tick,
+            'hatch_tick': hatch_tick,
+            'caste': caste,
+            'u': slot_u,
+            'd': slot_d,
+        })
         print(f"[DEBUG] Egg laid (caste: {caste.name}) at tick {self._current_tick}, will hatch at {hatch_tick}")
         return True
 
@@ -105,7 +121,13 @@ class Colony:
         self._eggs = [egg for egg in self._eggs if egg['hatch_tick'] > self._current_tick]
         for egg in ready:
             pupa_hatch_tick = self._current_tick + self._pupa_duration
-            self._pupae.append({'created_at': self._current_tick, 'hatch_tick': pupa_hatch_tick, 'caste': egg['caste']})
+            self._pupae.append({
+                'created_at': self._current_tick,
+                'hatch_tick': pupa_hatch_tick,
+                'caste': egg['caste'],
+                'u': egg.get('u', self._nest.chamber('brood').center[0]),
+                'd': egg.get('d', self._nest.chamber('brood').center[1]),
+            })
             print(f"[DEBUG] Egg hatched to pupa (caste: {egg['caste'].name}) at tick {self._current_tick}, will hatch at {pupa_hatch_tick}")
 
     def _hatch_pupae(self):
@@ -117,15 +139,12 @@ class Colony:
             print(f"[DEBUG] Pupa hatched to adult (caste: {pupa['caste'].name}) at tick {self._current_tick}")
 
     def _spawn_adult_ant(self, caste: AntCaste):
-        """Spawn an adult ant at the colony position."""
-        # Create ant at colony position with slight random offset
-        offset_x = np.random.uniform(-self._radius * 0.5, self._radius * 0.5)
-        offset_y = np.random.uniform(-self._radius * 0.5, self._radius * 0.5)
-        ant_position = (self._position[0] + offset_x, self._position[1] + offset_y)
-        ant = Ant(position=ant_position, orientation=np.random.uniform(0, 360), caste=caste)
+        """Hatch an adult into the brood chamber, not onto the grass."""
+        ant = Ant(position=self._position, orientation=np.random.uniform(0, 360), caste=caste)
         ant.set_state(AntState.SEARCHING)
         ant.set_nest_position(self._position)
         ant.set_world_bounds(self._world_bounds)
+        self._place_hatched_adult(ant)
         if self._pheromone_manager:
             ant.set_pheromone_manager(self._pheromone_manager)
         self._ants.append(ant)
@@ -133,7 +152,7 @@ class Colony:
         self._ant_health[id(ant)] = self._ant_max_health
         self._total_ants_spawned += 1
         self._caste_populations[caste] += 1
-        print(f"[DEBUG] Adult {caste.name} ant spawned (ID: {id(ant)}) at {ant_position}")
+        print(f"[DEBUG] Adult {caste.name} ant hatched into the brood chamber (ID: {id(ant)})")
 
     @property
     def population(self) -> int:
@@ -169,6 +188,91 @@ class Colony:
         """Set the pheromone manager for this colony."""
         self._pheromone_manager = pheromone_manager
     
+    @property
+    def nest(self) -> Nest:
+        """The underground cutaway."""
+        return self._nest
+
+    @property
+    def eggs(self) -> List[Dict]:
+        return self._eggs
+
+    @property
+    def pupae(self) -> List[Dict]:
+        return self._pupae
+
+    @property
+    def queen_position(self) -> Tuple[float, float]:
+        """Queen in the brood chamber. She is not a member of the foraging list."""
+        return self._queen_position
+
+    @property
+    def total_food_collected(self) -> float:
+        return self._total_food_collected
+
+    def try_enter(self, ant: Ant) -> bool:
+        """A returning ant at the mound goes underground. Food stays on her until the garden."""
+        if ant.locus != Locus.SURFACE or ant.state != AntState.RETURNING:
+            return False
+        if ant.distance_to(self._position) > 16.0:
+            return False
+        mouth = self._nest.chamber("mouth")
+        ant.locus = Locus.NEST
+        ant.nest_u, ant.nest_d = mouth.center
+        ant.nest_unloaded = False
+        ant.nest_goal = NestGoal.GARDEN if ant.carrying_food else NestGoal.MOUTH
+        ant.set_position(self._position)
+        return True
+
+    def step_nest_ant(self, ant: Ant, dt: float) -> None:
+        """Walk inside the cutaway, unload in the garden, and leave by the mouth."""
+        if ant.locus != Locus.NEST:
+            return
+        self._nest.step(ant, dt)
+        self._unload_in_garden(ant)
+        self._leave_by_mouth(ant)
+
+    def _place_hatched_adult(self, ant: Ant) -> None:
+        brood = self._nest.chamber("brood")
+        ant.locus = Locus.NEST
+        ant.nest_u = brood.center[0]
+        ant.nest_d = brood.center[1] + 20.0
+        ant.nest_unloaded = True
+        ant.nest_goal = NestGoal.GARDEN if ant.caste == AntCaste.NURSE else NestGoal.MOUTH
+        ant.set_position(self._position)
+
+    def _unload_in_garden(self, ant: Ant) -> None:
+        if not ant.carrying_food or ant.nest_unloaded:
+            return
+        if self._nest.chamber_at(ant.nest_u, ant.nest_d) != "garden":
+            return
+        amount = float(getattr(ant, "_food_amount", 5.0))
+        self.receive_food(amount)
+        # Clear the load without set_carrying_food. That setter also rescales
+        # speed, and a nurse never returns to the surface loop that resets it.
+        ant._carrying_food = False
+        ant.nest_unloaded = True
+        ant.nest_goal = NestGoal.GARDEN if not forages(ant.caste) else NestGoal.MOUTH
+
+    def _leave_by_mouth(self, ant: Ant) -> None:
+        if ant.locus != Locus.NEST or ant.carrying_food or ant.nest_goal != NestGoal.MOUTH:
+            return
+        if self._nest.chamber_at(ant.nest_u, ant.nest_d) != "mouth":
+            return
+        if float(np.hypot(ant.nest_u - Nest.ENTRANCE[0], ant.nest_d - Nest.ENTRANCE[1])) > 8.0:
+            return
+        heading = 180.0 + ((self._exit_serial % 5) - 2) * 25.0
+        self._exit_serial += 1
+        rad = np.deg2rad(heading)
+        ant.set_position((
+            self._position[0] + 24.0 * float(np.cos(rad)),
+            self._position[1] + 24.0 * float(np.sin(rad)),
+        ))
+        ant.set_orientation(heading)
+        ant.locus = Locus.SURFACE
+        ant.nest_goal = None
+        ant.set_state(AntState.SEARCHING)
+
     def set_world_bounds(self, bounds: Tuple[float, float, float, float]):
         """
         Set the world boundaries for the colony and all its ants.
@@ -480,7 +584,10 @@ class Colony:
             offset_y = np.random.uniform(-self._radius * 0.5, self._radius * 0.5)
             ant._position = (self._position[0] + offset_x, self._position[1] + offset_y)
             ant.set_state(AntState.SEARCHING)
-            ant.set_carrying_food(False)
+            ant.locus = Locus.SURFACE
+            ant.nest_goal = None
+            if ant.carrying_food:
+                ant.set_carrying_food(False)
             # Ensure they have the correct world bounds
             ant.set_world_bounds(self._world_bounds)
     

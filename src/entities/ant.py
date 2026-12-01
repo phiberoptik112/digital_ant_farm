@@ -15,6 +15,18 @@ class AntCaste(Enum):
     SCOUT = auto()
     NURSE = auto()
 
+
+class Locus(Enum):
+    """Where the ant is simulated. Surface and nest do not share a coordinate."""
+    SURFACE = auto()
+    NEST = auto()
+
+
+class NestGoal(Enum):
+    GARDEN = auto()
+    MOUTH = auto()
+    BROOD = auto()
+
 class Ant:
     """
     Represents an ant entity in the simulation with position, orientation, state, and carrying status.
@@ -26,6 +38,11 @@ class Ant:
         self._carrying_food = False
         self._state = AntState.IDLE
         self._caste = caste
+        self.locus = Locus.SURFACE
+        self.nest_u = 0.0
+        self.nest_d = 0.0
+        self.nest_goal: Optional[NestGoal] = None
+        self.nest_unloaded = False
         
         # Movement parameters (modified by caste)
         self._velocity = 0.0  # Current speed
