@@ -5,3 +5,7 @@ __pycache__/
 .DS_Store
 assets/
 
+
+# Colony director
+mind_config.json
+mind_log.jsonl

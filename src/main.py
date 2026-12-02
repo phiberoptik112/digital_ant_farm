@@ -9,6 +9,10 @@ from queen_controls import QueenControls
 from ui_controls import FoodSystemUI
 from views.camera import PlayfieldCamera
 from views.colony_view import draw_colony_cutaway, draw_surface_mound
+from mind.config import load_config
+from mind.control_server import ControlServer
+from mind.director import ColonyDirector
+from mind.observation import build_observation
 
 pygame.init()
 
@@ -55,6 +59,46 @@ font_large = pygame.font.Font(None, 36)
 # Time tracking for delta time calculation
 last_time = time.time()
 camera = PlayfieldCamera()
+
+# --- Colony director (LLM, human in the loop) ---
+director = ColonyDirector(load_config())
+sim_time = 0.0
+latest_observation = None
+
+
+def observe_colony():
+    global latest_observation
+    latest_observation = build_observation(
+        colony, food_manager, pheromone_manager, queen_controls.get_behavior_params(), sim_time)
+    return latest_observation
+
+
+try:
+    control_server = ControlServer(director, port=director.config.control_port,
+                                   latest_observation=lambda: latest_observation).start()
+    print(f"Colony director control API: http://127.0.0.1:{control_server.address[1]}/")
+except OSError as exc:
+    control_server = None
+    print(f"Colony director control API disabled: {exc}")
+
+
+def draw_director_hud(target):
+    status = director.status()
+    line = f"Mind [{status['mode'].upper()}] {status['backend']}:{status['model']}"
+    if status['in_flight']:
+        line += "  thinking..."
+    if status['last_error']:
+        line += f"  error: {status['last_error'][:70]}"
+    lines = [(line, (180, 200, 255))]
+    pending = status['pending']
+    if pending:
+        lines.append((f"#{pending['id']} proposes: {pending['summary'][:110]}  [Y]es / [N]o", (255, 230, 140)))
+        lines.append((pending['rationale'][:130], (200, 200, 200)))
+    lines.append(("L - cycle mind mode   D - decide now", (140, 140, 140)))
+    y = SCREEN_HEIGHT - 10 - 20 * len(lines)
+    for text, color in lines:
+        target.blit(font.render(text, True, color), (10, y))
+        y += 20
 
 
 def blit_pheromone_field(target, manager):
@@ -150,6 +194,15 @@ while running:
                 food_manager.clear_all_food()
             elif event.key == pygame.K_v:
                 camera.toggle()
+            elif event.key == pygame.K_l:
+                print(f"Colony director mode: {director.cycle_mode().value}")
+            elif event.key == pygame.K_d:
+                director.request_now()
+            elif event.key in (pygame.K_y, pygame.K_n) and director.pending() is not None:
+                if event.key == pygame.K_y:
+                    director.approve(note='approved in game')
+                else:
+                    director.reject(note='rejected in game')
         elif event.type == pygame.MOUSEBUTTONDOWN:
             # Check if click is outside UI areas - reset sliders if so
             mouse_pos = pygame.mouse.get_pos()
@@ -171,6 +224,9 @@ while running:
     # Update systems. Pheromones integrate after this frame's deposits.
     food_manager.update_all(delta_time)
     colony.update()
+    sim_time += delta_time
+    director.tick(sim_time, observe_colony)
+    director.apply_ready(queen_controls, colony)
 
     # Get behavior parameters from queen controls
     behavior_params = queen_controls.get_behavior_params()
@@ -287,6 +343,7 @@ while running:
 
     # Draw the queen controls UI
     queen_controls.draw(screen, colony)
+    draw_director_hud(screen)
 
     # Draw instructions with proper spacing
     instructions = [
@@ -294,6 +351,7 @@ while running:
         "R - Regenerate Food",
         "C - Clear All Food",
         "V - Colony view",
+        "L / D / Y / N - Colony mind",
         "ESC - Exit",
         "Watch the green pheromone trails!"
     ]

@@ -1,0 +1,17 @@
+{
+  "mode": "suggest",
+  "backend": "openai",
+  "base_url": "http://localhost:11434/v1",
+  "model": "qwen2.5:7b",
+  "temperature": 0.4,
+  "json_mode": true,
+  "interval_s": 10.0,
+  "max_step_fraction": 0.15,
+  "locked_params": ["diffusion_rate"],
+  "allow_spawn": true,
+  "max_spawn_per_decision": 5,
+  "spawn_food_reserve": 30.0,
+  "operator_notes": "Keep at least 40 food in storage. Prefer workers over soldiers.",
+  "history_in_prompt": 4,
+  "control_port": 8765
+}
