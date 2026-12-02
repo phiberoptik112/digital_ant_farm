@@ -1,12 +1,14 @@
 import pygame
 import numpy as np
 import time
-from entities.ant import Ant, AntState, AntCaste
+from entities.ant import Ant, AntState, AntCaste, Locus
 from entities.pheromone import PheromoneManager, PheromoneType
 from entities.food import FoodManager
 from entities.colony import Colony
 from queen_controls import QueenControls
 from ui_controls import FoodSystemUI
+from views.camera import PlayfieldCamera
+from views.colony_view import draw_colony_cutaway, draw_surface_mound
 
 pygame.init()
 
@@ -52,6 +54,7 @@ font_large = pygame.font.Font(None, 36)
 
 # Time tracking for delta time calculation
 last_time = time.time()
+camera = PlayfieldCamera()
 
 
 def blit_pheromone_field(target, manager):
@@ -65,6 +68,60 @@ def blit_pheromone_field(target, manager):
     field_surface = pygame.image.frombuffer(rgba, (width, height), "RGBA").copy()
     scaled = pygame.transform.scale(field_surface, (SCREEN_WIDTH, SCREEN_HEIGHT))
     target.blit(scaled, (0, 0))
+
+
+def draw_surface(target, food, pheromones, nest_colony):
+    """Top-down foraging map. Ants inside the nest are not drawn here."""
+    drawn_patches = set()
+    for food_source in food._food_sources:
+        patch_id = food_source.patch_id
+        if patch_id is not None and patch_id not in drawn_patches:
+            drawn_patches.add(patch_id)
+            center = food.active_patch_center(patch_id)
+            if center is not None:
+                marker_radius = int(round(2.5 * food.patch_sigma))
+                pygame.draw.circle(
+                    target, (86, 122, 70),
+                    (int(center[0]), int(center[1])),
+                    marker_radius, 1,
+                )
+        if food_source.visual_radius > 0:
+            x, y = int(food_source.position[0]), int(food_source.position[1])
+            radius = int(food_source.visual_radius)
+            color = food_source.visual_color
+            alpha = max(50, min(255, int(255 * food_source.amount / food_source.max_amount)))
+            food_surface = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+            pygame.draw.circle(food_surface, (*color, alpha), (radius, radius), radius)
+            target.blit(food_surface, (x - radius, y - radius))
+            border_color = (255, 255, 255) if food_source.is_available else (100, 100, 100)
+            pygame.draw.circle(target, border_color, (x, y), radius, 2)
+            if food_source.expires and food_source.is_available:
+                time_left = food_source.time_until_expiration
+                if time_left < 10:
+                    timer_text = font.render(f"{time_left:.1f}s", True, (255, 200, 200))
+                    text_rect = timer_text.get_rect(center=(x, y - radius - 15))
+                    target.blit(timer_text, text_rect)
+            elif food_source.expires:
+                refresh_time = food_source.time_until_refresh
+                if refresh_time > 0:
+                    timer_text = font.render(f"R:{refresh_time:.1f}s", True, (200, 200, 255))
+                    text_rect = timer_text.get_rect(center=(x, y - radius - 15))
+                    target.blit(timer_text, text_rect)
+
+    blit_pheromone_field(target, pheromones)
+    draw_surface_mound(target, nest_colony)
+
+    for ant in nest_colony.get_ants():
+        if ant.locus != Locus.SURFACE:
+            continue
+        x, y = int(ant.position[0]), int(ant.position[1])
+        ant_color = ant.get_caste_color()
+        pygame.draw.circle(target, ant_color, (x, y), 5)
+        rad = np.deg2rad(ant.orientation)
+        end_x = int(x + 10 * np.cos(rad))
+        end_y = int(y + 10 * np.sin(rad))
+        darker_color = tuple(max(0, c - 50) for c in ant_color)
+        pygame.draw.line(target, darker_color, (x, y), (end_x, end_y), 2)
 
 # --- Main Loop ---
 while running:
@@ -91,6 +148,8 @@ while running:
                 food_manager.generate_patches(colony.position)
             elif event.key == pygame.K_c:
                 food_manager.clear_all_food()
+            elif event.key == pygame.K_v:
+                camera.toggle()
         elif event.type == pygame.MOUSEBUTTONDOWN:
             # Check if click is outside UI areas - reset sliders if so
             mouse_pos = pygame.mouse.get_pos()
@@ -121,6 +180,8 @@ while running:
     
     # --- Ant update and interaction logic ---
     for ant in colony.get_ants():
+        if ant.locus != Locus.SURFACE:
+            continue
         # Apply behavior parameters to ant
         ant._max_velocity = behavior_params['ant_max_velocity']
         ant._acceleration = behavior_params['ant_acceleration']
@@ -153,16 +214,9 @@ while running:
                         target_angle = np.rad2deg(np.arctan2(dy, dx))
                         ant.orientation = target_angle
 
-        # Check for nest collision when returning (colony)
-        if ant.state == AntState.RETURNING and ant.carrying_food:
-            dx = colony.position[0] - ant.position[0]
-            dy = colony.position[1] - ant.position[1]
-            distance = np.sqrt(dx*dx + dy*dy)
-            if distance < 20:
-                colony.receive_food(getattr(ant, '_food_amount', 5.0))
-                ant.set_carrying_food(False)
-                ant.set_state(AntState.SEARCHING)
-                continue
+        # The mound is an entrance. Food is unloaded in the garden, not here.
+        if ant.state == AntState.RETURNING and colony.try_enter(ant):
+            continue
 
         # Move, then secrete along the segment that was just traveled.
         # Searching ants lay home pheromone continuously. Returning ants and
@@ -188,67 +242,18 @@ while running:
         else:
             ant.step()
 
+    for ant in colony.get_ants():
+        if ant.locus == Locus.NEST:
+            colony.step_nest_ant(ant, delta_time)
+
     pheromone_manager.update_all(delta_time)
 
     # --- Rendering ---
 
-    # Draw forage patches, then each morsel.
-    drawn_patches = set()
-    for food_source in food_manager._food_sources:
-        patch_id = food_source.patch_id
-        if patch_id is not None and patch_id not in drawn_patches:
-            drawn_patches.add(patch_id)
-            center = food_manager.active_patch_center(patch_id)
-            if center is not None:
-                marker_radius = int(round(2.5 * food_manager.patch_sigma))
-                pygame.draw.circle(
-                    screen, (86, 122, 70),
-                    (int(center[0]), int(center[1])),
-                    marker_radius, 1,
-                )
-        if food_source.visual_radius > 0:
-            x, y = int(food_source.position[0]), int(food_source.position[1])
-            radius = int(food_source.visual_radius)
-            color = food_source.visual_color
-            alpha = max(50, min(255, int(255 * food_source.amount / food_source.max_amount)))
-            food_surface = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
-            pygame.draw.circle(food_surface, (*color, alpha), (radius, radius), radius)
-            screen.blit(food_surface, (x - radius, y - radius))
-            border_color = (255, 255, 255) if food_source.is_available else (100, 100, 100)
-            pygame.draw.circle(screen, border_color, (x, y), radius, 2)
-            if food_source.expires and food_source.is_available:
-                time_left = food_source.time_until_expiration
-                if time_left < 10:
-                    timer_text = font.render(f"{time_left:.1f}s", True, (255, 200, 200))
-                    text_rect = timer_text.get_rect(center=(x, y - radius - 15))
-                    screen.blit(timer_text, text_rect)
-            elif food_source.expires:
-                refresh_time = food_source.time_until_refresh
-                if refresh_time > 0:
-                    timer_text = font.render(f"R:{refresh_time:.1f}s", True, (200, 200, 255))
-                    text_rect = timer_text.get_rect(center=(x, y - radius - 15))
-                    screen.blit(timer_text, text_rect)
-
-    blit_pheromone_field(screen, pheromone_manager)
-
-    # Draw colony
-    colony_x, colony_y = int(colony.position[0]), int(colony.position[1])
-    pygame.draw.circle(screen, (139, 69, 19), (colony_x, colony_y), int(colony.radius), 0)
-    pygame.draw.circle(screen, (160, 82, 45), (colony_x, colony_y), int(colony.radius), 3)
-
-    # Draw ants from the colony with caste-specific colors
-    for ant in colony.get_ants():
-        x, y = int(ant.position[0]), int(ant.position[1])
-        ant_color = ant.get_caste_color()
-        pygame.draw.circle(screen, ant_color, (x, y), 5)
-        
-        # Draw orientation as a line
-        rad = np.deg2rad(ant.orientation)
-        end_x = int(x + 10 * np.cos(rad))
-        end_y = int(y + 10 * np.sin(rad))
-        # Use a darker version of the caste color for the orientation line
-        darker_color = tuple(max(0, c - 50) for c in ant_color)
-        pygame.draw.line(screen, darker_color, (x, y), (end_x, end_y), 2)
+    if camera.show_colony:
+        draw_colony_cutaway(screen, colony, font)
+    else:
+        draw_surface(screen, food_manager, pheromone_manager, colony)
 
     # Display colony statistics
     stats = colony.get_statistics()
@@ -288,6 +293,7 @@ while running:
         "SPACE - Reset Simulation",
         "R - Regenerate Food",
         "C - Clear All Food",
+        "V - Colony view",
         "ESC - Exit",
         "Watch the green pheromone trails!"
     ]
