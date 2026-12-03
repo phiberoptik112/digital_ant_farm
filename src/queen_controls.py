@@ -1,8 +1,8 @@
-import math
 import pygame
-from typing import Dict, Optional, Callable
+from typing import Dict, Mapping
 from entities.ant import AntCaste
 from entities.colony import Colony
+from mind.params import PARAM_SPECS, clamp_params, default_params
 from ui_controls import UISlider
 
 class QueenControls:
@@ -74,21 +74,7 @@ class QueenControls:
         # Strength is secretion q (amount per pixel). Decay is λ in 1/seconds.
         # Trail radius is the lateral sensing offset. Diffusion replaces the
         # old per-frame deposit pulse and the delayed blob burst.
-        self.behavior_params = {
-            'diffusion_rate': 4.0,
-            'home_trail_strength': 0.4,
-            'food_trail_strength': 1.0,
-            'home_trail_decay': math.log(2.0) / 15.0,
-            'food_trail_decay': math.log(2.0) / 20.0,
-            'home_trail_radius': 8.0,
-            'food_trail_radius': 8.0,
-            'ant_max_velocity': 2.0,
-            'ant_acceleration': 0.5,
-            'ant_turn_speed': 3.0,
-            'ant_detection_radius': 20.0,
-            'food_sensing_range': 16.0,
-            'home_sensing_range': 16.0
-        }
+        self.behavior_params = default_params()
         
         # Create sliders for behavior parameters
         self.behavior_sliders = {}
@@ -99,19 +85,8 @@ class QueenControls:
     def _create_behavior_sliders(self):
         """Create sliders for behavior parameters."""
         slider_configs = [
-            ('diffusion_rate', 'Diffusion D', 0.0, 40.0, 0.5),
-            ('home_trail_strength', 'Home q /px', 0.05, 3.0, 0.05),
-            ('food_trail_strength', 'Food q /px', 0.05, 5.0, 0.05),
-            ('home_trail_decay', 'Home lambda 1/s', 0.01, 0.20, 0.005),
-            ('food_trail_decay', 'Food lambda 1/s', 0.01, 0.20, 0.005),
-            ('home_trail_radius', 'Home sense px', 4.0, 40.0, 1.0),
-            ('food_trail_radius', 'Food sense px', 4.0, 40.0, 1.0),
-            ('ant_max_velocity', 'Ant Max Velocity', 0.5, 5.0, 0.1),
-            ('ant_acceleration', 'Ant Acceleration', 0.1, 2.0, 0.1),
-            ('ant_turn_speed', 'Ant Turn Speed', 1.0, 10.0, 0.1),
-            ('ant_detection_radius', 'Ant Detection Radius', 10.0, 50.0, 1.0),
-            ('food_sensing_range', 'Food look-ahead', 4.0, 48.0, 1.0),
-            ('home_sensing_range', 'Home look-ahead', 4.0, 48.0, 1.0)
+            (spec.name, spec.label, spec.min_val, spec.max_val, spec.step)
+            for spec in PARAM_SPECS
         ]
         
         y_start = self.y + self.tab_height + 35  # Increased starting position to accommodate labels
@@ -396,6 +371,12 @@ class QueenControls:
     def get_behavior_params(self) -> Dict:
         """Get the current behavior parameters."""
         return self.behavior_params.copy()
+
+    def apply_params(self, params: Mapping[str, float]) -> Dict[str, float]:
+        """Set parameters from outside the panel (e.g. the colony director). Returns what changed."""
+        applied = clamp_params(params)
+        self.behavior_params.update(applied)
+        return applied
     
     def reset_all_sliders(self):
         """Reset the dragging state of all sliders. Useful for cleanup."""

@@ -32,6 +32,11 @@ A comprehensive ant colony simulation with an advanced food system featuring tim
   - Auto-generation toggle
   - Manual regeneration and clearing
 
+### 🧠 Colony Director (local LLM, human in the loop)
+- A local LLM (Ollama, llama.cpp, LM Studio, vLLM — any OpenAI-compatible server) periodically proposes colony-wide parameter changes and spawns
+- **L** cycles off / suggest / auto, **D** asks now, **Y / N** approves or rejects the pending proposal
+- Guardrails, operator notes, and a local HTTP control API on port 8765 — see [LLM_DIRECTOR.md](LLM_DIRECTOR.md)
+
 ## Installation
 
 1. Create and activate a virtual environment:
